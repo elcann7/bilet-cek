@@ -58,7 +58,7 @@
   // sorğu limitinə sığmalı idi; indi uzun səs hissələrə bölünür (toWavParts), limit yalnız imtahan simulyasiyası üçündür.
   const LIMITS = [0, 120, 180, 240, 300, 600];
   const HARD_LIMIT = 1200;   // təhlükəsizlik: unudulmuş yazı 20 dəqiqədə dayanır (telefon yaddaşı)
-  const DEFAULTS = { key: "", prep: 120, limit: 0, mode: "sections" };
+  const DEFAULTS = { key: "", prep: 120, limit: 0, mode: "sections", voiceMode: "live" };
   const settings = () => {
     const saved = store.get("settings", {});
     const s = { ...DEFAULTS, ...saved };
@@ -166,16 +166,27 @@
   // kod blokları: ```...``` → <pre class="code">, `...` → <code>
   const inl = (h) => h.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/`([^`\n]+)`/g, "<code>$1</code>");
   const CODE = /```\n?([\s\S]*?)```/;
-  const md = (s) => esc(s).split(CODE).map((seg, i) => i % 2
+  // düsturlar: $...$ arası KaTeX ilə çəkilir (riyazi analiz, fizika məsələləri). Kod bloku olan mətnə toxunulmur ($ orada shell dəyişəni ola bilər).
+  // Düstur əvvəl yer tutucu ilə əvəzlənir, mətn adi qaydada işlənir, sonra yer tutucunun yerinə KaTeX HTML qoyulur.
+  const MATH = /\$([^$\n]+)\$/g;
+  const tex = (t) => { try { return window.katex ? katex.renderToString(t, { throwOnError: false }) : esc(t); } catch { return esc(t); } };
+  const withMath = (f) => (s) => {
+    s = String(s ?? "");
+    if (!s.includes("$") || s.includes("```")) return f(s);
+    const parts = [];
+    const h = f(s.replace(MATH, (_, t) => `\u0000${parts.push(t) - 1}\u0000`));
+    return h.replace(/\u0000(\d+)\u0000/g, (_, k) => tex(parts[k]));
+  };
+  const md = withMath((s) => esc(s).split(CODE).map((seg, i) => i % 2
     ? `<pre class="code">${seg.replace(/\n$/, "")}</pre>`
-    : inl(seg).split(/\n{2,}/).filter((p) => p.trim()).map((p) => `<p>${p.replace(/\n/g, "<br>")}</p>`).join("")).join("");
+    : inl(seg).split(/\n{2,}/).filter((p) => p.trim()).map((p) => `<p>${p.replace(/\n/g, "<br>")}</p>`).join("")).join(""));
   // sual mətni: kod blokları varsa <pre>, qalanı sətir qırılması ilə
   // vergüldən sonra boşluq olmayan uzun siyahılar ("find,rfind,index,...") telefonda sətrə sığmırdı:
   // vergül, nöqtəli vergül və sləşdən sonra görünməz qırılma nöqtəsi (<wbr>) qoyulur. Kod bloklarına toxunulmur.
   const wbr = (h) => h.replace(/([,;/])(?=[^\s<])/g, "$1<wbr>");
-  const qh = (s) => esc(s).split(CODE).map((seg, i) => i % 2
+  const qh = withMath((s) => esc(s).split(CODE).map((seg, i) => i % 2
     ? `<pre class="code">${seg.replace(/\n$/, "")}</pre>`
-    : wbr(inl(seg)).replace(/\n/g, "<br>")).join("");
+    : wbr(inl(seg)).replace(/\n/g, "<br>")).join(""));
   // etalon cavabın göstərilməsi: səhifə şəkilləri varsa (fizikada düsturlar), onlar; yoxsa mətn
   const refBody = (q) => !q.answer && !(q.images && q.images.length)
     ? `<div class="ref"><p class="muted small">Bu sual üçün etalon cavab yüklənməyib: qiymətləndirmə süni intellektin öz fənn biliyinə əsaslanır. Redaktədə etalon cavab əlavə edə bilərsən.</p></div>`
@@ -305,7 +316,7 @@
 
   // ---------- ekranlar ----------
   const VIEWS = {
-    key(after = "home") {
+    key(after = "home", ...afterArgs) {
       const s = settings();
       $app.innerHTML = `
         <section class="fade-in stack" style="max-width:640px;margin:0 auto">
@@ -348,7 +359,7 @@
         try {
           await api("ping=1", "", "text/plain", settings());
           toast("Açar işləyir");
-          go(after);
+          go(after, ...afterArgs);
         } catch (err) {
           toast("Xəta: " + err.message);
           b.disabled = false; b.textContent = "Yadda saxla və yoxla";
@@ -743,17 +754,33 @@
       const skipBtn = $app.querySelector("#skip");
       let typing = S().answer === "text" && !exam.answers[i];   // fizika: yazılı, səs istəyə bağlı
       let rec = null;
+      let recDonePromise = null;
+      let connecting = false;
+      let liveNote = "";
+      let lastLiveAudio = null;
 
       const setAnswer = (a) => { exam.answers[i] = a; next.disabled = !a; };
-      next.onclick = () => { if (rec) rec.stop(true); go(last ? "grading" : "answer", last ? undefined : i + 1); };
+      next.onclick = async () => {
+        if (rec) {
+          next.disabled = true;
+          next.textContent = "Tamamlanır…";
+          await rec.stop(false);
+          if (recDonePromise) await recDonePromise.catch(() => {});
+        }
+        go(last ? "grading" : "answer", last ? undefined : i + 1);
+      };
       toggle.onclick = () => {
         if (rec) rec.stop(true);
+        liveNote = "";
+        lastLiveAudio = null;
         typing = !typing; setAnswer(null); draw();
       };
 
-      skipBtn.onclick = () => { if (rec) { rec.stop(true); rec = null; } setAnswer({ kind: "skip" }); draw(); };
+      skipBtn.onclick = () => { if (rec) { rec.stop(true); rec = null; } liveNote = ""; lastLiveAudio = null; setAnswer({ kind: "skip" }); draw(); };
 
       function draw() {
+        const curS = settings();
+        const useLive = curS.voiceMode === "live";
         const skipped = exam.answers[i] && exam.answers[i].kind === "skip";
         toggle.hidden = skipped; skipBtn.hidden = skipped;
         if (skipped) {
@@ -770,9 +797,10 @@
           }
           return;
         }
-        toggle.textContent = typing ? "Səslə cavab ver" : "Yazılı cavab ver";
+        toggle.textContent = typing ? "Səslə cavab ver" : "Yalnız yazılı cavab";
         if (typing) {
-          body.innerHTML = `<textarea id="txt" placeholder="${q.kind === "speaking" ? "Write your answer here…" : q.kind === "problem" ? "Həllini və cavabını bura yaz…" : "Cavabını bura yaz…"}"></textarea>`;
+          const curTxt = exam.answers[i] && exam.answers[i].kind === "text" ? exam.answers[i].text : "";
+          body.innerHTML = `<textarea id="txt" placeholder="${q.kind === "speaking" ? "Write your answer here…" : q.kind === "problem" ? "Həllini və cavabını bura yaz…" : "Cavabını bura yaz…"}">${esc(curTxt)}</textarea>`;
           const ta = body.querySelector("#txt");
           ta.oninput = () => setAnswer(ta.value.trim().length > 20 ? { kind: "text", text: ta.value.trim() } : null);
           ta.focus();
@@ -781,39 +809,196 @@
         const a = exam.answers[i];
         if (a && a.kind === "audio") {
           body.innerHTML = `
-            <p class="muted small" style="margin:0 0 8px">Yazıldı: ${mmss(a.duration)}. Dinləyib yoxlaya bilərsən.</p>
+            ${liveNote ? `<p class="live-warn">Canlı diktə qoşulmadı (${esc(liveNote)}), ona görə səs yazısı kimi saxlandı. ${needKey() ? `<a href="#" id="go-key-audio">Açarı əlavə et</a>` : ""}</p>` : ""}
+            <p class="muted small" style="margin:0 0 8px">Yazıldı: ${mmss(a.duration)}. Dinləyib yoxlaya bilərsən — qiymətləndirmədə Gemini 3.5 Flash Lite səsi birbaşa sual və etalonla birgə analiz edəcək.</p>
             <audio controls src="${a.url}"></audio>
-            <div class="row" style="margin-top:12px"><button class="btn ghost" id="redo">Yenidən yaz</button></div>`;
-          body.querySelector("#redo").onclick = () => { URL.revokeObjectURL(a.url); setAnswer(null); draw(); };
+            <div class="row" style="margin-top:12px;justify-content:space-between;align-items:center">
+              <button class="btn ghost" id="redo">Yenidən yaz</button>
+              <button class="link small" id="voice-mode-toggle" type="button">${useLive ? "Adi səs yazısına qayıt" : "Canlı diktəyə keç (beta)"}</button>
+            </div>`;
+          const gk = body.querySelector("#go-key-audio");
+          if (gk) gk.onclick = (e) => { e.preventDefault(); go("key", "answer", i); };
+          body.querySelector("#redo").onclick = () => { URL.revokeObjectURL(a.url); liveNote = ""; lastLiveAudio = null; setAnswer(null); draw(); };
+          body.querySelector("#voice-mode-toggle").onclick = () => {
+            saveSettings({ ...settings(), voiceMode: useLive ? "audio" : "live" });
+            URL.revokeObjectURL(a.url); liveNote = ""; lastLiveAudio = null; setAnswer(null); draw();
+          };
           return;
         }
+
+        if (!useLive) {
+          body.innerHTML = `
+            <div class="recorder">
+              <button class="mic" id="mic" aria-label="Danışmağa başla">${MIC_SVG}</button>
+              <div style="width:100%">
+                <p id="rec-label" style="margin:0 0 4px;font-weight:500">Danışmağa başla</p>
+                <p class="muted small" id="rec-sub" style="margin:0 0 10px">Düyməyə bas və danış. ${limitFor(curS) ? `Limit: ${mmss(limitFor(curS))}.` : "Bitirəndə düyməyə yenidən bas."} Səs yazısı Gemini 3.5 Flash Lite ilə yoxlanacaq.</p>
+                <div class="meter" id="meter">${"<i></i>".repeat(32)}</div>
+              </div>
+            </div>
+            <div class="row" style="justify-content:flex-end;margin-top:10px">
+              <button class="link small" id="voice-mode-toggle" type="button">Canlı diktəyə keç (sözbəsöz)</button>
+            </div>`;
+          body.querySelector("#voice-mode-toggle").onclick = () => {
+            if (rec) rec.stop(true);
+            saveSettings({ ...settings(), voiceMode: "live" });
+            setAnswer(null); draw();
+          };
+          body.querySelector("#mic").onclick = async () => {
+            if (connecting) return;
+            if (rec) { rec.stop(); return; }
+            connecting = true;
+            try {
+              rec = await startRecording(limitFor(curS), {
+                meter: body.querySelector("#meter"),
+                label: body.querySelector("#rec-label"),
+                sub: body.querySelector("#rec-sub"),
+                mic: body.querySelector("#mic"),
+              });
+              connecting = false;
+              recDonePromise = rec.done;
+              const result = await recDonePromise;
+              rec = null;
+              recDonePromise = null;
+              if (!result) return;
+              if (result.duration < 2) { toast("Yazı çox qısadır, yenidən cəhd et"); if (body.isConnected) draw(); return; }
+              setAnswer({ kind: "audio", ...result, url: URL.createObjectURL(result.blob) });
+              if (body.isConnected) draw();
+            } catch (err) {
+              connecting = false;
+              rec = null;
+              recDonePromise = null;
+              console.error(err);
+              if (body.isConnected) draw();
+              toast(err && err.name === "NotAllowedError" ? "Mikrofon icazəsi verilmədi" : "Mikrofon açılmadı: " + (err.message || err));
+            }
+          };
+          return;
+        }
+
+        const existingSpoken = a && a.kind === "text" ? a.text : "";
+        const wordCountOf = (t) => String(t || "").trim().split(/\s+/).filter(Boolean).length;
+        const missingKey = needKey();
         body.innerHTML = `
           <div class="recorder">
             <button class="mic" id="mic" aria-label="Danışmağa başla">${MIC_SVG}</button>
             <div style="width:100%">
               <p id="rec-label" style="margin:0 0 4px;font-weight:500">Danışmağa başla</p>
-              <p class="muted small" id="rec-sub" style="margin:0 0 10px">Düyməyə bas və suala şifahi cavab ver. ${limitFor(s) ? `Limit: ${mmss(limitFor(s))}.` : "Vaxt limiti yoxdur: bitirəndə düyməyə yenidən bas."}</p>
+              <p class="muted small" id="rec-sub" style="margin:0 0 10px">${missingKey ? "Canlı yazı üçün Ayarlarda Gemini açarı lazımdır (açarsız yalnız səs yazılır)." : `Düyməyə bas və danış — dediklərin canlı bura yazılacaq. ${limitFor(curS) ? `Limit: ${mmss(limitFor(curS))}.` : "Bitirəndə düyməyə yenidən bas."}`}</p>
               <div class="meter" id="meter">${"<i></i>".repeat(32)}</div>
             </div>
+          </div>
+          <div class="live-box">
+            ${missingKey ? `<p class="live-warn" id="live-warn-msg">Canlı diktə üçün Gemini API açarı tələb olunur. <a href="#" id="go-key-live">Açarı əlavə et</a> — əks halda adi səs yazısı işləyəcək.</p>` : ""}
+            <div class="live-meta">
+              <span class="live-chip${missingKey ? " warn" : ""}" id="live-chip">${missingKey ? "Açar yoxdur · Ehtiyat səs yazısı" : "Canlı diktə · Olduğu kimi (sözbəsöz)"}</span>
+              <span class="muted small" id="live-wc">${wordCountOf(existingSpoken)} söz</span>
+            </div>
+            <textarea id="live-txt" class="live-txt" placeholder="${q.kind === "speaking" ? "Speak in English — your words will appear here live…" : "Danışdıqca cavabın canlı bura yazılacaq…"}">${esc(existingSpoken)}</textarea>
+            <div class="row" style="justify-content:space-between;align-items:center;margin-top:8px;flex-wrap:wrap;gap:8px">
+              <span class="muted small" id="live-hint">${existingSpoken ? "Mətni düzəldə və ya əsl səsi Flash Lite-a göndərə bilərsən." : "Bilet təhvil veriləndə Gemini 3.5 Flash Lite qiymətləndirəcək."}</span>
+              <div class="row" style="gap:12px">
+                ${lastLiveAudio && lastLiveAudio.blob ? `<button class="link small" id="use-audio-btn" type="button">Səsi göndər (dəqiq Flash Lite)</button>` : ""}
+                <button class="link small" id="voice-mode-toggle" type="button">Adi səs yazısına qayıt</button>
+                <button class="link small" id="clear-live" type="button" ${existingSpoken ? "" : "hidden"}>Təmizlə</button>
+              </div>
+            </div>
           </div>`;
-        body.querySelector("#mic").onclick = async () => {
-          if (rec) { rec.stop(); return; }
-          try {
-            rec = await startRecording(limitFor(s), {
-              meter: body.querySelector("#meter"),
-              label: body.querySelector("#rec-label"),
-              sub: body.querySelector("#rec-sub"),
-              mic: body.querySelector("#mic"),
-            });
-            const result = await rec.done;
-            rec = null;
-            if (!result) return;
-            if (result.duration < 2) { toast("Yazı çox qısadır, yenidən cəhd et"); draw(); return; }
-            setAnswer({ kind: "audio", ...result, url: URL.createObjectURL(result.blob) });
+
+        body.querySelector("#voice-mode-toggle").onclick = () => {
+          if (rec) rec.stop(true);
+          saveSettings({ ...settings(), voiceMode: "audio" });
+          liveNote = ""; lastLiveAudio = null; setAnswer(null); draw();
+        };
+        const useAudioBtn = body.querySelector("#use-audio-btn");
+        if (useAudioBtn && lastLiveAudio && lastLiveAudio.blob) {
+          useAudioBtn.onclick = () => {
+            setAnswer({ kind: "audio", blob: lastLiveAudio.blob, duration: lastLiveAudio.duration, url: URL.createObjectURL(lastLiveAudio.blob) });
             draw();
-          } catch (err) {
+          };
+        }
+        const goKeyLive = body.querySelector("#go-key-live");
+        if (goKeyLive) goKeyLive.onclick = (e) => { e.preventDefault(); go("key", "answer", i); };
+        const liveTa = body.querySelector("#live-txt");
+        const clearBtn = body.querySelector("#clear-live");
+        const wcEl = body.querySelector("#live-wc");
+        const chipEl = body.querySelector("#live-chip");
+        const syncLiveText = (val, isSpoken = true) => {
+          const clean = String(val || "").trim();
+          if (clearBtn) clearBtn.hidden = !clean;
+          if (wcEl) wcEl.textContent = `${wordCountOf(clean)} söz`;
+          setAnswer(clean.length > 5 ? { kind: "text", spoken: isSpoken, text: clean } : null);
+        };
+        liveTa.oninput = () => syncLiveText(liveTa.value, true);
+        clearBtn.onclick = () => { liveTa.value = ""; lastLiveAudio = null; syncLiveText("", true); };
+
+        body.querySelector("#mic").onclick = async () => {
+          if (connecting) return;
+          if (rec) { rec.stop(); return; }
+          connecting = true;
+          liveNote = "";
+          const labelEl = body.querySelector("#rec-label");
+          const subEl = body.querySelector("#rec-sub");
+          labelEl.innerHTML = `<span class="dot"></span>Mikrofon və Live axın qoşulur…`;
+          subEl.textContent = "Bir saniyə gözlə…";
+
+          // iOS Safari səs kontekstini istifadəçi toxunuşu anında açmaq vacibdir
+          const AC = window.AudioContext || window.webkitAudioContext;
+          const preAc = AC ? new AC() : null;
+          if (preAc && preAc.state === "suspended") preAc.resume().catch(() => {});
+
+          const basePrefix = liveTa.value.trim();
+          try {
+            rec = await startLiveRecording(limitFor(curS), q, curS, {
+              preAc,
+              meter: body.querySelector("#meter"),
+              label: labelEl,
+              sub: subEl,
+              mic: body.querySelector("#mic"),
+              chip: chipEl,
+              onReady: () => { connecting = false; },
+              onFallback: (reason) => {
+                liveNote = reason || "Live bağlantı alınmadı";
+                if (chipEl) {
+                  chipEl.classList.remove("active");
+                  chipEl.classList.add("warn");
+                  chipEl.textContent = `Ehtiyat səs yazısı (${liveNote})`;
+                }
+                toast(`Canlı diktə qoşulmadı: ${liveNote}`);
+              },
+              onText: (spokenNow) => {
+                const combined = [basePrefix, spokenNow].filter(Boolean).join(" ").trim();
+                liveTa.value = combined;
+                liveTa.scrollTop = liveTa.scrollHeight;
+                syncLiveText(combined, true);
+              },
+            });
+            connecting = false;
+            recDonePromise = rec.done;
+            const result = await recDonePromise;
             rec = null;
+            recDonePromise = null;
+            if (chipEl) chipEl.classList.remove("active");
+            if (!result) return;
+            if (result.live) {
+              if (result.blob) lastLiveAudio = { blob: result.blob, duration: result.duration };
+              const combined = [basePrefix, result.text].filter(Boolean).join(" ").trim();
+              liveTa.value = combined;
+              syncLiveText(combined, true);
+              if (!combined && result.duration >= 1) toast("Nitq eşidilmədi, yenidən cəhd et");
+              if (body.isConnected) draw();
+              return;
+            }
+            if (result.duration < 2) { toast("Yazı çox qısadır, yenidən cəhd et"); if (body.isConnected) draw(); return; }
+            setAnswer({ kind: "audio", ...result, url: URL.createObjectURL(result.blob) });
+            if (body.isConnected) draw();
+          } catch (err) {
+            connecting = false;
+            rec = null;
+            recDonePromise = null;
+            if (preAc) preAc.close().catch(() => {});
             console.error(err);
+            if (body.isConnected) draw();
             toast(err && err.name === "NotAllowedError" ? "Mikrofon icazəsi verilmədi" : "Mikrofon açılmadı: " + (err.message || err));
           }
         };
@@ -828,10 +1013,13 @@
       const s = settings();
       const allSkipped = exam.answers.every((a) => a && a.kind === "skip");
       if (needKey() && !allSkipped) { toast("Cavabların yadda saxlanıb. Qiymət üçün əvvəlcə açar əlavə et."); go("key", "grading"); return; }
+      const hasAudio = exam.answers.some((a) => a && a.kind === "audio");
       $app.innerHTML = `
         <section class="card fade-in stack">
           <div class="row"><div class="spinner"></div><h2 style="margin:0">Qiymətləndirilir…</h2></div>
-          <p class="muted">Səs yazıları mətnə çevrilir və etalonla müqayisə olunur. Bu, 20–60 saniyə çəkə bilər.</p>
+          <p class="muted">${hasAudio
+            ? "Səs yazıları mətnə çevrilir və etalonla müqayisə olunur. Bu, 20–60 saniyə çəkə bilər."
+            : "Hazır cavab mətnləri Gemini 3.5 Flash Lite ilə etalonla müqayisə olunur və ətraflı izah hazırlanır."}</p>
           <ul class="checklist">${exam.qs.map((n, i) => `<li id="g${i}"><span class="st">○</span><span>Sual ${i + 1} · №${n}</span></li>`).join("")}</ul>
           <div id="g-actions"></div>
         </section>`;
@@ -884,6 +1072,9 @@
           </div>
           ${rec.items.map((it, i) => {
             const q = qOf(it.n);
+            // köhnə tarixçədə siyahıdan çıxarılmış sual ola bilər (məs. Xətti cəbrin misalları)
+            if (!q) return `
+            <article class="card"><p class="muted small" style="margin:0">Sual ${i + 1} · №${it.n} · bu sual artıq siyahıda yoxdur</p></article>`;
             if (it.skipped) return `
             <article class="card stack">
               <div>
@@ -1003,6 +1194,13 @@
               <option value="weak" ${s.mode === "weak" ? "selected" : ""}>Zəif və cavablanmamış suallara üstünlük</option>
             </select>
           </label>
+          <label class="field"><span>Səs yazısı rejimi</span>
+            <small style="display:block;margin:-2px 0 6px">Standart rejim səsi birbaşa sual və etalon kontekstində mətnə çevirib yoxlayır (Azərbaycan dili terminləri üçün ən dəqiq). Canlı diktə isə dedikcə ekrana yazır.</small>
+            <select id="voiceMode">
+              <option value="audio" ${s.voiceMode !== "live" ? "selected" : ""}>Standart səs yazısı (Dəqiq · Gemini 3.5 Flash Lite)</option>
+              <option value="live" ${s.voiceMode === "live" ? "selected" : ""}>Canlı diktə (Gemini 3.5 Live · Olduğu kimi)</option>
+            </select>
+          </label>
           <div class="row cta"><button class="btn" id="save">Yadda saxla</button></div>
         </section>`;
       bindKeyForm();
@@ -1014,6 +1212,7 @@
           prep: Number($app.querySelector("#prep").value),
           limit: Number($app.querySelector("#limit").value),
           mode: $app.querySelector("#mode").value,
+          voiceMode: $app.querySelector("#voiceMode").value === "live" ? "live" : "audio",
         });
         toast("Yadda saxlandı");
       };
@@ -1130,6 +1329,298 @@
     return { stop, done };
   }
 
+  // Real-time Gemini 3.5 Transcribe Live (WebSocket + Ephemeral Token); qoşulmazsa avtomatik MediaRecorder fallback-a keçir
+  function resampleInt16(floatArr, inRate, outRate) {
+    if (inRate === outRate) {
+      const out = new Int16Array(floatArr.length);
+      for (let i = 0; i < floatArr.length; i++) {
+        const s = Math.max(-1, Math.min(1, floatArr[i]));
+        out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      }
+      return out;
+    }
+    const ratio = inRate / outRate;
+    const outLen = Math.max(1, Math.floor(floatArr.length / ratio));
+    const out = new Int16Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const pos = i * ratio;
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const s0 = floatArr[idx] || 0;
+      const s1 = floatArr[Math.min(idx + 1, floatArr.length - 1)] || s0;
+      const v = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
+      out[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+    }
+    return out;
+  }
+
+  function int16ToBase64(int16) {
+    const u8 = new Uint8Array(int16.buffer, int16.byteOffset, int16.byteLength);
+    let bin = "";
+    const step = 0x4000;
+    for (let i = 0; i < u8.length; i += step) {
+      bin += String.fromCharCode(...u8.subarray(i, i + step));
+    }
+    return btoa(bin);
+  }
+
+  // Dərs/etalon əsasında öz-özünə tamamlama olmaması üçün canlı diktə yalnız istifadəçinin dediyini olduğu kimi (VERBATIM) yazır
+  async function startLiveRecording(limitSec, q, s, ui) {
+    const curS = settings();
+    let tokenErr = "";
+    const tokPromise = !needKey()
+      ? api("kind=live-token", "{}", "application/json", curS)
+          .then((r) => (r && r.token ? r.token : ""))
+          .catch((e) => { tokenErr = (e && e.message) || "Token alınmadı"; return ""; })
+      : (tokenErr = "Gemini API açarı əlavə edilməyib", Promise.resolve(""));
+
+    // Mikrofonu gözləmədən aç və ilk millisaniyədən etibarən səs buferinə yaz (ilk sözlər kəsilməsin)
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+
+    const bgMime = ["audio/webm;codecs=opus", "audio/mp4", "audio/webm", "audio/ogg;codecs=opus"].find((m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m));
+    let bgMr = null;
+    const bgChunks = [];
+    try {
+      bgMr = new MediaRecorder(stream, bgMime ? { mimeType: bgMime } : undefined);
+      bgMr.ondataavailable = (e) => e.data.size && bgChunks.push(e.data);
+      bgMr.start(1000);
+    } catch {}
+
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const ac = ui.preAc || new AC();
+    if (ac.state === "suspended") await ac.resume().catch(() => {});
+    const src = ac.createMediaStreamSource(stream);
+    const an = ac.createAnalyser(); an.fftSize = 128;
+    const proc = ac.createScriptProcessor(2048, 1, 1);
+    const silentGain = ac.createGain(); silentGain.gain.value = 0;
+    src.connect(an);
+    src.connect(proc);
+    proc.connect(silentGain);
+    silentGain.connect(ac.destination);
+
+    const buf = new Uint8Array(an.frequencyBinCount);
+    const bars = [...ui.meter.children];
+    ui.meter.classList.add("on");
+    ui.mic.classList.add("on"); ui.mic.innerHTML = STOP_SVG; ui.mic.setAttribute("aria-label", "Bitir");
+    if (ui.chip) {
+      ui.chip.classList.remove("warn");
+      ui.chip.classList.add("active");
+      ui.chip.textContent = "Qoşulur · İlk sözlər yazılır";
+    }
+    if (ui.onReady) ui.onReady();
+
+    let ws = null;
+    let wsReady = false;
+    let fallbackMode = false;
+    let finalSegments = [];
+    let latestInterim = "";
+    let pcmBuffer = [];
+    let preRollSamples = 0;
+    const MAX_PREROLL = 16000 * 12;   // 12 saniyəlik pre-roll yaddaşı
+    let lastFlush = performance.now();
+    let endResolvers = [];
+    let raf = 0, discard = false, stopped = false;
+
+    const flushPcm = (sock) => {
+      if (!sock || sock.readyState !== 1 || !pcmBuffer.length) return;
+      let total = 0;
+      pcmBuffer.forEach((c) => { total += c.length; });
+      const merged = new Int16Array(total);
+      let off = 0;
+      pcmBuffer.forEach((c) => { merged.set(c, off); off += c.length; });
+      pcmBuffer = [];
+      preRollSamples = 0;
+      const SLICE = 6400; // 400ms-lik paketlərlə göndər
+      for (let pos = 0; pos < merged.length; pos += SLICE) {
+        const part = merged.subarray(pos, Math.min(pos + SLICE, merged.length));
+        sock.send(JSON.stringify({
+          realtimeInput: { audio: { data: int16ToBase64(part), mimeType: "audio/pcm;rate=16000" } },
+        }));
+      }
+    };
+
+    proc.onaudioprocess = (e) => {
+      if (stopped || fallbackMode) return;
+      const ch0 = e.inputBuffer.getChannelData(0);
+      const resampled = resampleInt16(ch0, ac.sampleRate, 16000);
+      pcmBuffer.push(resampled);
+      preRollSamples += resampled.length;
+      while (!wsReady && preRollSamples > MAX_PREROLL && pcmBuffer.length > 1) {
+        preRollSamples -= pcmBuffer.shift().length;
+      }
+      const now = performance.now();
+      if (wsReady && now - lastFlush >= 95 && ws && ws.readyState === 1) {
+        lastFlush = now;
+        flushPcm(ws);
+      }
+    };
+
+    const t0 = Date.now();
+    const tick = () => {
+      an.getByteFrequencyData(buf);
+      bars.forEach((b, idx) => { b.style.height = `${4 + (buf[idx + 2] / 255) * 36}px`; });
+      const el = (Date.now() - t0) / 1000;
+      const cap = limitSec || HARD_LIMIT;
+      ui.label.innerHTML = `<span class="dot"></span>${fallbackMode ? "Yazılır" : wsReady ? "Canlı yazılır" : "Qoşulur (danışa bilərsən)"} · ${mmss(el)}${limitSec ? ` / ${mmss(limitSec)}` : ""}`;
+      ui.sub.textContent = el > cap - 15 ? "Vaxt bitmək üzrədir, fikrini yekunlaşdır." : "Düyməyə basan kimi danışa bilərsən — bitirəndə yenidən bas.";
+      if (el >= cap) { stop(); return; }
+      raf = requestAnimationFrame(tick);
+    };
+    tick();
+
+    const connectPromise = (async () => {
+      const token = await tokPromise;
+      if (stopped) return false;
+      if (!token) throw new Error(tokenErr || "Live token alınmadı");
+      const wsUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(token)}`;
+      const sock = await new Promise((resolve, reject) => {
+        const s0 = new WebSocket(wsUrl);
+        const timer = setTimeout(() => { try { s0.close(); } catch {} reject(new Error("Live WS vaxt limiti (9s)")); }, 9000);
+        s0.onopen = () => {
+          const langCodes = q.kind === "speaking" ? ["en"] : (S().lang && S().lang !== "az" ? [S().lang] : ["az"]);
+          const txCfg = {
+            languageCodes: langCodes,
+            mode: "VERBATIM",
+          };
+          s0.send(JSON.stringify({
+            setup: {
+              model: "models/gemini-3.5-transcribe-live",
+              generationConfig: { responseModalities: ["TEXT"] },
+              realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
+              inputAudioTranscription: txCfg,
+            },
+          }));
+        };
+        s0.onmessage = async (ev) => {
+          const rawTxt = ev.data instanceof Blob ? await ev.data.text() : String(ev.data || "");
+          if (rawTxt.includes("setupComplete")) {
+            clearTimeout(timer);
+            resolve(s0);
+          } else if (rawTxt.includes('"error"')) {
+            clearTimeout(timer);
+            try { s0.close(); } catch {}
+            let errMsg = "Live setup xətası";
+            try { errMsg = JSON.parse(rawTxt).error?.message || errMsg; } catch {}
+            reject(new Error(errMsg));
+          }
+        };
+        s0.onerror = () => { clearTimeout(timer); reject(new Error("Live WebSocket xətası")); };
+        s0.onclose = (ev) => {
+          clearTimeout(timer);
+          reject(new Error(`Live WS bağlandı (${ev.code || 1006}${ev.reason ? ": " + ev.reason : ""})`));
+        };
+      });
+
+      if (stopped && discard) {
+        try { sock.close(); } catch {}
+        return false;
+      }
+
+      ws = sock;
+      ws.onclose = (ev) => {
+        if (!stopped && ui.chip) {
+          ui.chip.classList.remove("active");
+          ui.chip.classList.add("warn");
+          ui.chip.textContent = `Bağlantı kəsildi (${ev.code || 1006})`;
+          toast(`Live axın dayandı (${ev.code || 1006})`);
+        }
+        const cbs = endResolvers.splice(0);
+        cbs.forEach((fn) => fn());
+      };
+      ws.onmessage = async (ev) => {
+        try {
+          const rawTxt = ev.data instanceof Blob ? await ev.data.text() : String(ev.data || "");
+          const msg = JSON.parse(rawTxt);
+          const sc = msg.serverContent;
+          if (!sc) return;
+          if (sc.interimInputTranscription && sc.interimInputTranscription.text) {
+            latestInterim = sc.interimInputTranscription.text.trim();
+            const joined = [...finalSegments, latestInterim].filter(Boolean).join(" ").trim();
+            if (ui.onText) ui.onText(joined);
+          }
+          if (sc.inputTranscription && sc.inputTranscription.text) {
+            const seg = sc.inputTranscription.text.trim();
+            if (seg) {
+              if (finalSegments[finalSegments.length - 1] !== seg) finalSegments.push(seg);
+              latestInterim = "";
+              if (ui.onText) ui.onText(finalSegments.join(" ").trim());
+            }
+            const cbs = endResolvers.splice(0);
+            cbs.forEach((fn) => fn());
+          }
+        } catch {}
+      };
+
+      wsReady = true;
+      lastFlush = performance.now();
+      if (!stopped && ui.chip) {
+        ui.chip.classList.remove("warn");
+        ui.chip.classList.add("active");
+        ui.chip.textContent = "Canlı dinləyir · Gemini 3.5 Live";
+      }
+      ws.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
+      flushPcm(ws);
+      return true;
+    })().catch((err) => {
+      fallbackMode = true;
+      pcmBuffer = [];
+      try { proc.disconnect(); } catch {}
+      if (!stopped && ui.onFallback) ui.onFallback((err && err.message) || "Live bağlantı alınmadı");
+      return false;
+    });
+
+    let resolveDone;
+    const done = new Promise((r) => { resolveDone = r; });
+
+    async function stop(silent) {
+      if (stopped) return;
+      stopped = true;
+      discard = !!silent;
+      cancelAnimationFrame(raf);
+      ui.meter.classList.remove("on");
+      ui.mic.classList.remove("on"); ui.mic.innerHTML = MIC_SVG; ui.mic.setAttribute("aria-label", "Danışmağa başla");
+
+      if (!discard && !fallbackMode && !wsReady) {
+        await Promise.race([connectPromise, new Promise((r) => setTimeout(r, 2500))]);
+      }
+
+      if (!discard && !fallbackMode && ws && ws.readyState === 1) {
+        flushPcm(ws);
+        ws.send(JSON.stringify({ realtimeInput: { activityEnd: {} } }));
+        await new Promise((res) => {
+          const t = setTimeout(res, 2600);
+          endResolvers.push(() => { clearTimeout(t); res(); });
+        });
+      }
+
+      let audioBlob = null;
+      if (!discard && bgMr && bgMr.state !== "inactive") {
+        audioBlob = await new Promise((res) => {
+          bgMr.onstop = () => res(bgChunks.length ? new Blob(bgChunks, { type: bgMr.mimeType || "audio/webm" }) : null);
+          try { bgMr.stop(); } catch { res(null); }
+        });
+      } else if (bgMr && bgMr.state !== "inactive") {
+        try { bgMr.stop(); } catch {}
+      }
+
+      try { proc.disconnect(); } catch {}
+      try { src.disconnect(); } catch {}
+      try { if (ws) ws.close(); } catch {}
+      stream.getTracks().forEach((t) => t.stop());
+      ac.close().catch(() => {});
+
+      if (discard) { resolveDone(null); return; }
+      const text = [...finalSegments, latestInterim].filter(Boolean).join(" ").trim();
+      if (fallbackMode || (!wsReady && !text)) {
+        resolveDone({ blob: audioBlob, duration: (Date.now() - t0) / 1000 });
+        return;
+      }
+      resolveDone({ live: true, text, blob: audioBlob, duration: (Date.now() - t0) / 1000 });
+    }
+
+    return { stop, done };
+  }
+
   // Səs Gemini-yə 16 kHz mono WAV kimi gedir. Vercel funksiyasına bir sorğu ən çox 4.5 MB ola bilər (~2:10 dəqiqə WAV):
   // daha uzun cavab sakit anlardan (pauzalardan) ~2 dəqiqəlik hissələrə bölünür, hər hissə ayrıca mətnə çevrilir.
   const MAX_WAV = 4_200_000;
@@ -1219,7 +1710,7 @@
       if (!text) return { transcript: "", score: 0, covered: [], missed: ["Səs yazısında nitq tanınmadı"], feedback: "Səs yazısında danışıq eşidilmədi. Mikrofonu yoxla və yenidən cəhd et.", speech: "" };
       return api(`s=${subjectId}&n=${q.n}&kind=text&spoken=1${lvQ()}`, text, "text/plain; charset=utf-8", s, apiExtra(q));
     }
-    return api(`s=${subjectId}&n=${q.n}&kind=text${lvQ()}`, answer.text, "text/plain; charset=utf-8", s, apiExtra(q));
+    return api(`s=${subjectId}&n=${q.n}&kind=text${answer.spoken ? "&spoken=1" : ""}${lvQ()}`, answer.text, "text/plain; charset=utf-8", s, apiExtra(q));
   }
 
   // ---------- açar forması (istəyə bağlı) ----------

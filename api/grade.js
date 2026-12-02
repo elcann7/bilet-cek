@@ -246,6 +246,26 @@ export async function POST(request) {
 
   const kind = url.searchParams.get("kind");
 
+  // Qısa ömürlü (ephemeral) Live API tokeni: brauzer Gemini 3.5 Transcribe Live WebSocket-ə açarı açmadan birbaşa qoşulur
+  if (kind === "live-token") {
+    const now = Date.now();
+    const res = await fetch("https://generativelanguage.googleapis.com/v1beta/auth_tokens", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({
+        uses: 1,
+        expireTime: new Date(now + 15 * 60 * 1000).toISOString(),
+        newSessionExpireTime: new Date(now + 2 * 60 * 1000).toISOString(),
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.name) {
+      const msg = data.error?.message || `Token xətası (HTTP ${res.status})`;
+      return json(res.status === 400 || res.status === 403 ? 401 : 502, { error: msg });
+    }
+    return json(200, { token: data.name });
+  }
+
   if (kind === "parse" || kind === "answers") {
     const raw = Buffer.from(await request.arrayBuffer());
     if (!raw.length || raw.length > 400_000) return json(413, { error: "Mətn boşdur və ya çox böyükdür" });
