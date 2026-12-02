@@ -173,7 +173,7 @@ main { max-width: 960px; margin: 0 auto; padding: 28px 16px 80px; }
 .meter.on i { background: var(--ink-2); }
 .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--red); margin-right: 6px; animation: blink 1.2s steps(2) infinite; }
 @keyframes blink { 50% { opacity: .2; } }
-textarea, input[type=text], input[type=password], select {
+textarea, input[type=text], input[type=password], input[type=number], select {
   width: 100%; padding: 12px 14px; border: 1px solid var(--rule-2); border-radius: 8px; background: #fff;
   font: inherit; color: var(--ink);
 }
@@ -270,6 +270,26 @@ summary { cursor: pointer; color: var(--ink-2); font-size: 14px; font-weight: 50
 .qedit { border: 1px solid var(--rule); border-radius: var(--radius); padding: 12px; background: var(--paper); }
 .qedit + .qedit { margin-top: 10px; }
 .qedit textarea { width: 100%; margin-top: 6px; }
+
+/* bilet / variant seçimi: vərəqdəki seçim sətirləri kimi, seçilən sətrin solunda bordo xətt */
+.fmt { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.fmt-opt { display: grid; grid-template-columns: 18px 1fr; gap: 10px; align-items: start; padding: 12px 14px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--paper); cursor: pointer; transition: border-color .15s; }
+.fmt-opt input { margin: 3px 0 0; accent-color: var(--accent); }
+.fmt-opt b { display: block; font-family: var(--serif); font-weight: 600; font-size: 16px; line-height: 1.3; }
+.fmt-opt small { display: block; margin-top: 3px; font-size: 13.5px; line-height: 1.45; color: var(--ink-2); }
+.fmt-opt:has(input:checked) { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); background: var(--sheet); }
+.fmt-opt:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* uzun variant: cavab ekranında yalnız cari sual, irəliləyiş xətti və açılan tam siyahı */
+.vprog { height: 3px; background: var(--rule); border-radius: 3px; overflow: hidden; margin: -8px 0 14px; }
+.vprog > div { height: 100%; background: var(--accent); }
+.vall { margin-top: 14px; border-top: 1px dashed var(--rule); padding-top: 10px; }
+.vall summary { cursor: pointer; color: var(--ink-2); }
+.vall .qlist { margin-top: 6px; max-height: 360px; overflow-y: auto; padding-right: 6px; }
+.vall .qlist li { padding: 8px 0; font-size: 15px; }
+.qlist li.current .qtext { font-weight: 600; }
+.qlist li.current .qn::after { content: " ←"; color: var(--accent); font-size: 13px; }
+.checklist.many { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); column-gap: 18px; }
 
 /* kod blokları (Python fənni) və sual başlığı */
 .qh3 { font-family: var(--serif); font-weight: 600; font-size: 18px; line-height: 1.35; margin: 2px 0 0; }

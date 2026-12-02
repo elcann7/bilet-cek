@@ -60,10 +60,18 @@ Yeni hazır fənn əlavə etmək `build_subjects.py`-də bir funksiya yazmaq dem
 Fənn seçimi ekranında **"Öz sınağını yarat"**: PDF, Word (.docx), .txt faylı yüklə və ya mətni yapışdır. Fayl **brauzerdə** oxunur. Sonra:
 
 - **Sualları tap:** süni intellekt sənədin içindən sualları çıxarır (başlıq, təlimat, səhifə nömrəsi atılır; fayldakı cavablar varsa götürülür).
-- **Hər sətir bir sual:** süni intellektsiz, sürətli yol.
+- **Nömrələrə görə ayır:** süni intellektsiz, sürətli yol. Nömrələnmiş siyahıda (`1.`, `2)`, `Sual 3.`) nömrədən nömrəyə qədər olan mətn bir sual sayılır: PDF-də bir neçə sətrə bölünmüş sual birləşir, ilk nömrədən əvvəlki başlıq və səhifə nömrələri atılır. Nömrə yoxdursa, hər sətir bir sualdır.
 - **Materialdan sual yarat:** yalnız dərs mətnin varsa, ondan sual və etalon cavab yazılır.
 - **Etalon cavabları materialdan yarat:** cavabsız suallar üçün, yalnız sənin materialına əsaslanaraq (materialda olmayan "(Materialda yoxdur)" kimi işarələnir).
-- Siyahını redaktə et, bilet ölçüsünü (1–10 sual), maksimum balı (10–100), cavab dilini (az, en, ru, tr) və növü (nəzəri / məsələ / ingilis speaking) seç.
+- Siyahını redaktə et, maksimum balı (10–100), cavab dilini (az, en, ru, tr) və növü (nəzəri / məsələ / ingilis speaking) seç.
+- **Bilet, yoxsa variant?** Sınağın formasını seç:
+  - **Bilet:** masadan bilet çəkirsən, biletdə 1–10 sual.
+  - **Variant: bütün suallar:** bazadakı hər sual düşür, sıra hər cəhddə qarışdırılır.
+  - **Variant: təsadüfi N sual:** bazadan N sual təsadüfi və təkrarsız düşür (məs. 50 suallıq bazadan 30). N bazanın ölçüsündən çox ola bilməz; variantda ən çox 100 sual olur. Ardıcıl iki cəhddə eyni sual dəsti düşmür.
+
+<img src="docs/variant.png" alt="Bilet və ya variant seçimi" width="640">
+
+Bəzi universitetlərdə kollokvium belə keçir: tələbəyə 50 sual verilir, imtahanda onlardan 30-u təsadüfi düşür. Variantda cavab ekranında yalnız cari sual göstərilir ("Sual 7 / 30" və irəliləyiş xətti), bütün variant açılan siyahıdadır. Qiymətləndirmədə eyni anda ən çox 4 sorğu gedir ki, 30 sual pulsuz Gemini limitini bir anda doldurmasın.
 
 Etalon cavab məcburi deyil: olmasa, süni intellekt öz fənn biliyinə görə yoxlayır. Fənlər **yalnız sənin brauzerində** saxlanılır (serverdə heç nə yoxdur); **Paylaş** düyməsi `.json` faylı verir, dostun "Dostun fənnini yüklə" ilə açır. Yüklənən fayllar təmizlənir (yalnız mətn, uzunluq limitləri).
 

@@ -93,6 +93,7 @@
   const setHistory = (h) => store.set("history:" + currentProfile() + ":" + subjectId, h);
   // ---------- istifadəçinin öz fənləri (başqa universitet, başqa fənn): yalnız bu brauzerdə saxlanır ----------
   const KINDS = ["theory", "problem", "speaking"];
+  const VMAX = 100;   // variantda ən çox sual (hər sual ayrıca qiymətləndirilir)
   const cut = (v, n) => String(v == null ? "" : v).slice(0, n);
   // hər mənbədən (saxlanmış, idxal) gələn fənni təmizləyir: yalnız tanınan sahələr və uzunluq limitləri
   function cleanSubject(x, id) {
@@ -105,17 +106,28 @@
     qs.forEach((q, i) => { q.n = i + 1; q.src = q.answer ? "user" : "umumi"; });
     const main = KINDS.includes(x.kindDefault) ? x.kindDefault : qs[0].kind;
     const per = Math.max(1, Math.min(10, Math.min(Number(x.per) || 3, qs.length)));
+    // variant: bazadan ya bütün suallar, ya da təsadüfi N sual (təkrarsız) düşür; bilet isə 1–10 sualdır
+    const variant = x.format === "variant";
+    const vmode = x.vmode === "all" ? "all" : "random";
+    const vcount = vmode === "all" ? Math.min(qs.length, VMAX) : Math.max(1, Math.min(Math.floor(Number(x.vcount)) || 30, qs.length, VMAX));
+    const T = variant ? vcount : per;
     const lv = (BUILTIN.find((b) => b.id === "xdiak") || {}).levels || [];
     const name = cut(x.name, 120).trim() || "Fənn";
     return {
       id, custom: true, name, short: cut(x.short, 14).trim() || name.slice(0, 14), exam: cut(x.exam, 30) || "Kollokvium",
       lang: ["az", "en", "ru", "tr"].includes(x.lang) ? x.lang : "az", answer: x.answer === "text" ? "text" : "voice",
-      kindDefault: main, per, max: [10, 20, 30, 50, 100].includes(Number(x.max)) ? Number(x.max) : 20,
+      kindDefault: main, per, format: variant ? "variant" : "ticket", vmode, vcount,
+      max: [10, 20, 30, 50, 100].includes(Number(x.max)) ? Number(x.max) : 20,
       limit: LIMITS.includes(Number(x.limit)) ? Number(x.limit) : 0,
-      levels: qs.some((q) => q.kind === "speaking") ? lv : [], ticket: Array(per).fill("all"),
-      ticketNote: `Biletdə ${per} sual düşür (${qs.length} sualdan, sənin yüklədiyin siyahıdan).`, questions: qs,
+      levels: qs.some((q) => q.kind === "speaking") ? lv : [], ticket: Array(T).fill("all"),
+      ticketNote: !variant ? `Biletdə ${per} sual düşür (${qs.length} sualdan, sənin yüklədiyin siyahıdan).`
+        : vmode === "all" ? `Variantda bazadakı bütün ${vcount} sual düşür, sıra hər cəhddə qarışdırılır.`
+        : `Variantda ${vcount} sual düşür: ${qs.length} suallıq bazadan təsadüfi, təkrarsız. Hər cəhddə yeni variant.`,
+      questions: qs,
     };
   }
+  const isVar = (sub) => { sub = sub || S(); return !!sub && sub.format === "variant"; };
+  const unitW = (sub) => (isVar(sub) ? "Variant" : "Bilet");
   const loadCustom = () => {
     const list = store.get("custom", []);
     SUBJECTS = BUILTIN.concat((Array.isArray(list) ? list : []).map((x) => (x && typeof x.id === "string" && x.id.startsWith("u_") ? cleanSubject(x, x.id) : null)).filter(Boolean));
@@ -154,6 +166,23 @@
     }
     if (/\.(txt|md|csv)$/.test(name) || file.type.startsWith("text/")) return file.text();
     throw new Error("Bu format dəstəklənmir. .pdf, .docx, .txt və ya mətni yapışdır.");
+  }
+  // süni intellektsiz ayırma: mətndə nömrələnmiş siyahı (1. / 2) / Sual 3.) varsa, nömrədən nömrəyə qədər olan hər şey bir sualdır
+  // (PDF-də sətrə bölünmüş uzun sual birləşir, ilk nömrədən əvvəlki başlıq atılır). Nömrə yoxdursa, hər sətir bir sualdır.
+  function splitQuestions(text) {
+    const lines = text.replace(/\r/g, "").split("\n").map((l) => l.trim());
+    const NUM = /^(?:sual\s*)?(\d{1,3})\s*[.)]\s*(.*)$/i;
+    const out = []; let cur = null, last = 0;
+    for (const l of lines) {
+      const m = l.match(NUM);
+      if (m && (cur === null || Number(m[1]) === last + 1)) { if (cur !== null) out.push(cur); cur = m[2]; last = Number(m[1]); continue; }
+      if (cur === null || !l || /^\d{1,3}$/.test(l)) continue;           // başlıq, boş sətir, səhifə nömrəsi
+      cur = /\S-$/.test(cur) ? cur.slice(0, -1) + l : (cur ? cur + " " : "") + l;
+    }
+    if (cur !== null) out.push(cur);
+    const numbered = out.map((s) => s.replace(/\s+/g, " ").trim()).filter((s) => s.length > 3);
+    if (numbered.length >= 3) return numbered;
+    return lines.map((l) => l.replace(/^\s*(\d+\s*[.)]|[-•*])\s*/, "").trim()).filter((l) => l.length > 8);
   }
 
   // XDİAK kimi fənlərdə qruplar fərqli səviyyədə oxuyur: səviyyə fənnə görə saxlanır
@@ -283,6 +312,8 @@
     const sub = subjectId && S();
     $subj.hidden = !sub;
     $subj.innerHTML = sub ? `<span class="pre">Fənn: </span>${esc(sub.short)}` : "";
+    const homeTab = document.querySelector('button.m-only[data-go="home"] span');
+    if (homeTab) homeTab.textContent = sub ? unitW(sub) : "Bilet";   // telefonun alt menyusu: variantlı fəndə "Variant"
     $subj.title = sub ? "Fənni dəyiş" : "";
     document.querySelectorAll(".tabs [data-go]").forEach((b) => {
       if (b.dataset.go === view) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
@@ -415,8 +446,8 @@
         const inner = `
           <span class="subject-tag">${esc(x.short)}</span>
           <b class="subject-name">${esc(x.name)}</b>
-          <span class="muted small">${qsOf(x).length} sual · ${esc(x.exam)}</span>
-          <span class="subject-foot small">${h.length ? `${h.length} bilet · ən yaxşı ${best}/${x.max || 10}` : "Hələ bilet çəkməmisən"}</span>`;
+          <span class="muted small">${qsOf(x).length} sual · ${esc(x.exam)}${isVar(x) ? ` · variantda ${x.vmode === "all" ? "hamısı" : x.ticket.length}` : ""}</span>
+          <span class="subject-foot small">${h.length ? `${h.length} ${isVar(x) ? "variant" : "bilet"} · ən yaxşı ${best}/${x.max || 10}` : isVar(x) ? "Hələ variant çəkməmisən" : "Hələ bilet çəkməmisən"}</span>`;
         return x.custom
           ? `<div class="subject card custom"><button class="subject-open" data-sub="${x.id}">${inner}</button>
                <div class="row small subject-actions"><span class="tag">sənin fənnin</span><button class="link" data-cedit="${x.id}">Redaktə</button><button class="link" data-cexp="${x.id}">Paylaş</button><button class="link" data-cdel="${x.id}">Sil</button></div></div>`
@@ -443,7 +474,7 @@
       $app.querySelectorAll("[data-cedit]").forEach((b) => b.onclick = () => go("create", b.dataset.cedit));
       $app.querySelectorAll("[data-cexp]").forEach((b) => b.onclick = () => {
         const x = SUBJECTS.find((y) => y.id === b.dataset.cexp);
-        const data = { format: "biletcek-subject", v: 1, subject: { name: x.name, short: x.short, exam: x.exam, lang: x.lang, answer: x.answer, kindDefault: x.kindDefault, per: x.per, max: x.max, limit: x.limit, questions: x.questions.map((q) => ({ q: q.q, kind: q.kind, answer: q.answer })) } };
+        const data = { format: "biletcek-subject", v: 1, subject: { name: x.name, short: x.short, exam: x.exam, lang: x.lang, answer: x.answer, kindDefault: x.kindDefault, per: x.per, format: x.format, vmode: x.vmode, vcount: x.vcount, max: x.max, limit: x.limit, questions: x.questions.map((q) => ({ q: q.q, kind: q.kind, answer: q.answer })) } };
         const a = document.createElement("a");
         a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: "application/json" }));
         a.download = `${x.short.replace(/[^\w\u0080-\uffff-]+/g, "_")}.biletcek.json`; a.click();
@@ -454,7 +485,7 @@
         const x = SUBJECTS.find((y) => y.id === b.dataset.cdel);
         if (!confirm(`"${x.name}" fənni və bütün nəticələri silinsin?`)) return;
         saveCustom(store.get("custom", []).filter((y) => y.id !== x.id));
-        profiles().forEach((p) => store.del("history:" + p.id + ":" + x.id));
+        profiles().forEach((p) => { store.del("history:" + p.id + ":" + x.id); store.del("lastvar:" + p.id + ":" + x.id); });
         delete byNCache[x.id];
         if (subjectId === x.id) { subjectId = null; store.del("subject"); }
         loadCustom(); VIEWS.subjects();
@@ -474,8 +505,9 @@
     create(editId) {
       const ex = editId && SUBJECTS.find((x) => x.id === editId && x.custom);
       const d = ex
-        ? { id: ex.id, name: ex.name, short: ex.short, exam: ex.exam, lang: ex.lang, answer: ex.answer, kindDefault: ex.kindDefault, per: ex.per, max: ex.max, limit: ex.limit, questions: ex.questions.map((q) => ({ q: q.q, kind: q.kind, answer: q.answer })) }
-        : { id: "u_" + Math.random().toString(36).slice(2, 9), name: "", short: "", exam: "Kollokvium", lang: "az", answer: "voice", kindDefault: "theory", per: 3, max: 10, limit: 0, questions: [] };
+        ? { id: ex.id, name: ex.name, short: ex.short, exam: ex.exam, lang: ex.lang, answer: ex.answer, kindDefault: ex.kindDefault, per: ex.per, format: ex.format, vmode: ex.vmode, vcount: ex.vcount, max: ex.max, limit: ex.limit, questions: ex.questions.map((q) => ({ q: q.q, kind: q.kind, answer: q.answer })) }
+        : { id: "u_" + Math.random().toString(36).slice(2, 9), name: "", short: "", exam: "Kollokvium", lang: "az", answer: "voice", kindDefault: "theory", per: 3, format: "ticket", vmode: "random", vcount: 30, max: 10, limit: 0, questions: [] };
+      const fmtNow = () => (d.format === "variant" ? d.vmode : "ticket");
       const opts = (list, cur) => list.map(([v, t]) => `<option value="${v}" ${String(cur) === String(v) ? "selected" : ""}>${esc(t)}</option>`).join("");
       $app.innerHTML = `
         <section class="fade-in stack" style="max-width:820px;margin:0 auto">
@@ -492,7 +524,6 @@
               <label class="field"><span>Cavab dili</span><select id="c-lang">${opts([["az", "Azərbaycan"], ["en", "English"], ["ru", "Русский"], ["tr", "Türkçe"]], d.lang)}</select></label>
               <label class="field"><span>Sualların növü</span><select id="c-kind">${opts([["theory", "Nəzəri suallar"], ["problem", "Məsələlər (hesablama)"], ["speaking", "Speaking (ingilis dilində danışıq)"]], d.kindDefault)}</select></label>
               <label class="field"><span>Cavab forması</span><select id="c-answer">${opts([["voice", "Səslə (yazılı da olar)"], ["text", "Yazılı (səslə də olar)"]], d.answer)}</select></label>
-              <label class="field"><span>Biletdə neçə sual</span><select id="c-per">${opts([1, 2, 3, 4, 5, 6, 8, 10].map((n) => [n, n]), d.per)}</select></label>
               <label class="field"><span>Maksimum bal</span><select id="c-max">${opts([10, 20, 30, 50, 100].map((n) => [n, n]), d.max)}</select></label>
               <label class="field"><span>Danışma limiti (suala)</span><select id="c-limit">${opts([[0, "Limitsiz"], [120, "2 dəqiqə"], [180, "3 dəqiqə"], [240, "4 dəqiqə"], [300, "5 dəqiqə"], [600, "10 dəqiqə"]], d.limit)}</select></label>
             </div>
@@ -505,7 +536,7 @@
             <label class="field"><span>İstəyə bağlı qeyd (süni intellektə kömək edir)</span><input type="text" id="c-hint" maxlength="300" placeholder="məs. 'bu, 2-ci kollokviumun suallarıdır, sonda cavablar da var'"></label>
             <div class="row">
               <button class="btn" id="c-extract">Sualları tap</button>
-              <button class="btn ghost" id="c-lines">Hər sətir bir sual</button>
+              <button class="btn ghost" id="c-lines" title="Süni intellektsiz: nömrələnmiş siyahını nömrələrə görə, yoxsa hər sətri ayrıca sual kimi götürür">Nömrələrə görə ayır</button>
               <span class="row" style="gap:6px;flex-wrap:nowrap"><button class="btn ghost" id="c-gen">Materialdan sual yarat</button><select id="c-count" style="width:auto">${opts([10, 15, 20, 30].map((n) => [n, n + " sual"]), 15)}</select></span>
             </div>
             <p class="small" id="c-status" style="margin:0"></p>
@@ -514,6 +545,16 @@
             <div class="row" style="justify-content:space-between"><h3 style="margin:0">3. Siyahı <span class="muted small" id="c-count-label"></span></h3>
               <div class="row"><button class="btn ghost" id="c-add">+ Sual əlavə et</button><button class="btn ghost" id="c-mkans">Etalon cavabları materialdan yarat</button></div></div>
             <div id="c-list"></div>
+          </div>
+          <div class="card stack">
+            <h3 style="margin:0">4. Bilet, yoxsa variant?</h3>
+            <div class="fmt" role="radiogroup" aria-label="Sınağın forması">
+              ${[["ticket", "Bilet", "Masadan bilet çəkirsən, biletdə 1–10 sual olur."],
+                 ["all", "Variant: bütün suallar", "Bazadakı hər sual düşür, sıra hər cəhddə qarışdırılır."],
+                 ["random", "Variant: təsadüfi N sual", "Bazadan N sual təsadüfi və təkrarsız düşür (məs. 50-dən 30)."]]
+                .map(([v, t, s]) => `<label class="fmt-opt"><input type="radio" name="c-fmt" value="${v}" ${fmtNow() === v ? "checked" : ""}><span><b>${t}</b><small>${s}</small></span></label>`).join("")}
+            </div>
+            <div id="c-fmt-extra"></div>
           </div>
           <div class="row cta"><button class="btn accent" id="c-save">Yadda saxla</button><button class="btn ghost" id="c-cancel">Ləğv et</button></div>
         </section>`;
@@ -528,8 +569,36 @@
             <textarea data-f="q" rows="2" placeholder="Sual">${esc(x.q)}</textarea>
             <details ${x.answer ? "open" : ""}><summary class="small">Etalon cavab ${x.answer ? "" : "(yoxdur, istəyə bağlıdır)"}</summary><textarea data-f="answer" rows="4" placeholder="Etalon cavab (boş qala bilər)">${esc(x.answer)}</textarea></details>
           </div>`).join("") : `<p class="muted small" style="margin:0">Hələ sual yoxdur. Yuxarıdan əlavə et.</p>`;
+        renderFmt();
       };
-      ql.addEventListener("input", (e) => { const row = e.target.closest(".qedit"); if (row && e.target.dataset.f) d.questions[+row.dataset.i][e.target.dataset.f] = e.target.value; });
+      // 4-cü blok: bilet ölçüsü və ya variantın ölçüsü (bazanın ölçüsündən çox ola bilməz)
+      const validQs = () => d.questions.filter((x) => x.q.trim().length > 3).length;
+      const vHint = () => {
+        const el = $("c-vhint"); if (!el) return;
+        const n = validQs(), v = Number($("c-vcount").value), cap = Math.min(n, VMAX);
+        const bad = !n || !Number.isInteger(v) || v < 1 || v > cap;
+        el.style.color = bad ? "var(--red)" : "";
+        el.className = "small" + (bad ? "" : " muted");
+        el.textContent = !n ? "Bazada hələ sual yoxdur: əvvəlcə sualları əlavə et."
+          : bad ? `Bazada ${n} sual var: 1 ilə ${cap} arasında say yaz.${n > VMAX ? ` Variantda ən çox ${VMAX} sual ola bilər.` : ""}`
+          : v === n ? `Bazada ${n} sual var: hər cəhddə bütün suallar düşəcək, sıra qarışıq.`
+          : `Bazada ${n} sual var: hər cəhddə ${v} sual təsadüfi, təkrarsız düşəcək.`;
+      };
+      const renderFmt = () => {
+        const box = $("c-fmt-extra"), f = fmtNow(), n = validQs();
+        if (f === "ticket") box.innerHTML = `<label class="field" style="max-width:260px"><span>Biletdə neçə sual</span><select id="c-per">${opts([1, 2, 3, 4, 5, 6, 8, 10].map((k) => [k, k]), d.per)}</select></label>`;
+        else if (f === "all") box.innerHTML = `<p class="small ${n > VMAX ? "" : "muted"}" style="margin:0;${n > VMAX ? "color:var(--red)" : ""}">${!n ? "Bazada hələ sual yoxdur: əvvəlcə sualları əlavə et." : n > VMAX ? `Bazada ${n} sual var, variantda isə ən çox ${VMAX} sual ola bilər. "Təsadüfi N sual" seç.` : `Variantda bazadakı bütün ${n} sual olacaq.`}</p>`;
+        else box.innerHTML = `<label class="field" style="max-width:260px"><span>Variantda neçə sual</span><input type="number" id="c-vcount" min="1" max="${Math.max(1, Math.min(n, VMAX))}" step="1" inputmode="numeric" value="${esc(d.vcount)}"></label><p class="small muted" id="c-vhint" style="margin:0"></p>`;
+        const per = $("c-per"); if (per) per.onchange = () => { d.per = Number(per.value); };
+        const vc = $("c-vcount"); if (vc) vc.oninput = () => { d.vcount = vc.value; vHint(); };
+        vHint();
+      };
+      $app.querySelectorAll('input[name="c-fmt"]').forEach((r) => r.onchange = () => {
+        d.format = r.value === "ticket" ? "ticket" : "variant";
+        if (r.value !== "ticket") d.vmode = r.value;
+        renderFmt();
+      });
+      ql.addEventListener("input", (e) => { const row = e.target.closest(".qedit"); if (row && e.target.dataset.f) { d.questions[+row.dataset.i][e.target.dataset.f] = e.target.value; vHint(); } });
       ql.addEventListener("click", (e) => { const rm = e.target.closest("[data-rm]"); if (rm) { d.questions.splice(+rm.dataset.rm, 1); renderList(); } });
       const kindNow = () => $("c-kind").value;
       const addQuestions = (list) => {
@@ -551,7 +620,7 @@
           const t = (await extractText(f)).replace(/\r/g, "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
           if (t.length < 20) throw new Error("Faylda mətn tapılmadı (skan olunmuş PDF ola bilər). Mətni əl ilə yapışdır.");
           ta.value = t.slice(0, 60000);
-          status(`${t.length.toLocaleString("az")} simvol oxundu${t.length > 60000 ? " (ilk 60 000 simvol götürüldü)" : ""}. İndi "Sualları tap" bas.`);
+          status(`${t.length.toLocaleString("az")} simvol oxundu${t.length > 60000 ? " (ilk 60 000 simvol götürüldü)" : ""}. İndi "Sualları tap" (süni intellekt) və ya nömrələnmiş siyahıdırsa "Nömrələrə görə ayır" bas.`);
         } catch (err) { status("Xəta: " + err.message, true); }
       };
       $("c-extract").onclick = busy($("c-extract"), "Tapılır…", async () => {
@@ -570,10 +639,10 @@
         status(`${r.questions.length} sual və etalon cavab yaradıldı (materialdan). Yoxla və lazım olduqda düzəlt.`);
       });
       $("c-lines").onclick = () => {
-        const lines = ta.value.split("\n").map((l) => l.replace(/^\s*(\d+\s*[.)]|[-•*])\s*/, "").trim()).filter((l) => l.length > 8);
+        const lines = splitQuestions(ta.value);
         if (!lines.length) { status("Mətn boşdur.", true); return; }
         addQuestions(lines.map((q) => ({ q, answer: "" })));
-        status(`${lines.length} sual əlavə edildi (hər sətir bir sual).`);
+        status(`${lines.length} sual əlavə edildi. Aşağıda yoxla: başlıq və ya artıq sətir düşübsə, sil.`);
       };
       $("c-add").onclick = () => { d.questions.push({ q: "", answer: "", kind: kindNow() }); renderList(); ql.querySelector(".qedit:last-child textarea").focus(); };
       $("c-mkans").onclick = busy($("c-mkans"), "Yazılır…", async () => {
@@ -597,9 +666,16 @@
         if (name.length < 2) { toast("Fənnin adını yaz"); $("c-name").focus(); return; }
         const qs = d.questions.filter((x) => x.q.trim().length > 3);
         if (!qs.length) { toast("Ən az bir sual əlavə et"); return; }
+        const f = fmtNow();
+        if (f === "all" && qs.length > VMAX) { toast(`Variantda ən çox ${VMAX} sual ola bilər: "Təsadüfi N sual" seç.`); return; }
+        if (f === "random") {
+          const v = Number(d.vcount), cap = Math.min(qs.length, VMAX);
+          if (!Number.isInteger(v) || v < 1 || v > cap) { toast(`Variantdakı sual sayı 1 ilə ${cap} arasında olmalıdır (bazada ${qs.length} sual var).`); $("c-vcount").focus(); return; }
+        }
         const sub = cleanSubject({
           name, short: $("c-short").value.trim() || name, exam: $("c-exam").value, lang: $("c-lang").value, answer: $("c-answer").value,
-          kindDefault: kindNow(), per: Number($("c-per").value), max: Number($("c-max").value), limit: Number($("c-limit").value), questions: qs,
+          kindDefault: kindNow(), per: d.per, format: f === "ticket" ? "ticket" : "variant", vmode: f === "all" ? "all" : "random", vcount: Number(d.vcount),
+          max: Number($("c-max").value), limit: Number($("c-limit").value), questions: qs,
         }, d.id);
         const list = store.get("custom", []).filter((x) => x.id !== d.id).concat([sub]);
         if (!saveCustom(list)) { toast("Brauzer yaddaşı doludur: bəzi fənləri sil və ya cavabları qısalt."); return; }
@@ -623,9 +699,9 @@
         <section class="hero fade-in">
           <div>
             <p class="muted small">${esc(sub.name)}</p>
-            <h1>${esc(profileName().split(" ")[0])}, biletini çək və cavab ver.</h1>
+            <h1>${esc(profileName().split(" ")[0])}, ${isVar() ? "variantını" : "biletini"} çək və cavab ver.</h1>
             <ol class="steps">
-              <li>Bilet çəkirsən. ${esc(sub.ticketNote)}</li>
+              <li>${unitW()} çəkirsən. ${esc(sub.ticketNote)}</li>
               <li>${s.prep ? `${mmss(s.prep)} dəqiqə hazırlaşırsan.` : "Hazırlıq olmadan birbaşa başlayırsan."}</li>
               <li>${sub.answer === "text" ? "Hər suala yazılı cavab verirsən. İstəsən, səslə də cavab verə bilərsən." : (sub.oral === false ? `Hər suala səslə cavab verirsən: vaxta qənaət üçün. Real kollokvium yazılıdır, ona görə nitq yox, yalnız məzmun yoxlanılır. İstəsən, yazılı da cavab verə bilərsən.` : `Hər suala ayrıca danışırsan (${limitFor(s) ? `ən çox ${mmss(limitFor(s))}` : "vaxt limiti yoxdur"}). İstəsən, yazılı da cavab verə bilərsən.`)}</li>
               <li>${sub.questions.some((q) => q.kind === "speaking") ? `Süni intellekt nitqini mətnə çevirir, ingilis dili meyarları ilə yoxlayır və ${maxOf()} ballıq bal verir.` : `Süni intellekt cavabını etalonla müqayisə edir və ${maxOf()} ballıq kollokvium balı verir.`}</li>
@@ -643,7 +719,7 @@
             ${(() => { const st = sub.sets && sub.sets.find((x) => x.id === curSetId(sub)); return st && st.grammar && st.grammar.length ? `<details style="margin:0 0 18px"><summary class="small">Qrammatika mövzuları (${st.grammar.length}): cavabında bunlar yoxlanır</summary><ul class="small" style="margin:8px 0 0">${st.grammar.map((g) => `<li>${esc(g)}</li>`).join("")}</ul></details>` : ""; })()}
             ${(() => { const st = sub.sets && sub.sets.find((x) => x.id === curSetId(sub)); return st && st.texts && st.texts.length ? `<details style="margin:0 0 18px"><summary class="small">Müəllimin nümunə mətnləri (${st.texts.length}): necə danışmaq lazımdır</summary><div style="margin-top:8px">${st.texts.map((t) => `<details class="bank-item"><summary><span class="qn" style="font-family:var(--serif);font-weight:700;color:var(--accent)">${t.n}.</span><span>${esc(t.title)}</span><span class="tag">${t.text.split(/\s+/).length} söz</span></summary><div class="ref">${md(t.text)}</div></details>`).join("")}</div></details>` : ""; })()}
             <div class="row cta">
-              <button class="btn accent" id="start">Bilet çək</button>
+              <button class="btn accent" id="start">${unitW()} çək</button>
               <button class="btn ghost" data-v="bank">Bütün suallar</button>
             </div>
             ${needKey() ? `<p class="notice" style="margin-top:20px">Qiymət almaq üçün pulsuz Gemini açarı lazımdır (1 dəqiqə). <a href="#" data-v="key">Açarı necə alım?</a></p>` : ""}
@@ -651,7 +727,7 @@
           <div class="card">
             <h3>Nəticələrin</h3>
             <div class="stats">
-              <div class="stat"><span>Bilet</span><b>${h.length}</b></div>
+              <div class="stat"><span>${unitW()}</span><b>${h.length}</b></div>
               <div class="stat"><span>Orta</span><b>${avg ?? "—"}</b></div>
               <div class="stat"><span>Ən yaxşı</span><b>${best ?? "—"}</b></div>
             </div>
@@ -673,14 +749,14 @@
       const pool = shuffle(Array.from({ length: Math.max(qsOf().length, 10) }, (_, i) => i + 1)).slice(0, 10);
       $app.innerHTML = `
         <section class="fade-in">
-          <h2>Bileti seç</h2>
-          <p class="muted">Masada 10 bilet var. Birini götür.</p>
+          <h2>${isVar() ? "Variantı seç" : "Bileti seç"}</h2>
+          <p class="muted">${isVar() ? `Masada 10 variant var. Birini götür: hər variantda ${S().ticket.length} sual var.` : "Masada 10 bilet var. Birini götür."}</p>
           <div class="deck" id="deck">
             ${pool.map((no, i) => `
-              <button class="ticket" data-no="${no}" style="animation-delay:${i * 45}ms;--r:${(i % 2 ? 1 : -1) * (2 + (i % 3))}deg" aria-label="Bilet">
+              <button class="ticket" data-no="${no}" style="animation-delay:${i * 45}ms;--r:${(i % 2 ? 1 : -1) * (2 + (i % 3))}deg" aria-label="${unitW()}">
                 <span class="inner">
-                  <span class="face back"><i>BİLET</i></span>
-                  <span class="face front"><span><small>Bilet</small><b>№ ${no}</b></span></span>
+                  <span class="face back"><i>${isVar() ? "VARİANT" : "BİLET"}</i></span>
+                  <span class="face front"><span><small>${unitW()}</small><b>№ ${no}</b></span></span>
                 </span>
               </button>`).join("")}
           </div>
@@ -698,9 +774,8 @@
 
     prep() {
       const s = settings();
-      $app.innerHTML = `
-        <section class="fade-in stack">
-          ${paper(0, true)}
+      const long = exam.qs.length > 10;   // uzun variantda vaxt və düymə vərəqin üstündə qalır
+      const barHtml = `
           <div class="card row prep-bar" style="justify-content:space-between">
             <div>
               <p class="muted small" style="margin:0">${s.prep ? "Hazırlıq vaxtı" : "Hazırlıq vaxtı söndürülüb"}</p>
@@ -708,7 +783,11 @@
             </div>
             <button class="btn accent" id="ready">Hazıram, cavab verməyə başla</button>
           </div>
-          ${s.prep ? `<div class="progress"><div id="bar"></div></div>` : ""}
+          ${s.prep ? `<div class="progress"><div id="bar"></div></div>` : ""}`;
+      $app.innerHTML = `
+        <section class="fade-in stack">
+          ${long ? barHtml : paper(0, true)}
+          ${long ? paper(0, true) : barHtml}
         </section>`;
       $app.querySelector("#ready").onclick = () => go("answer", 0);
       if (!s.prep) return;
@@ -745,7 +824,7 @@
           </div>
           <div class="row cta answer-actions" style="justify-content:space-between">
             <button class="link" id="skip" title="Bu suala cavab vermək məcburi deyil">Cavab vermirəm, etalona bax</button>
-            <button class="btn" id="next" disabled>${last ? "Bileti təhvil ver" : "Növbəti sual →"}</button>
+            <button class="btn" id="next" disabled>${last ? `${isVar() ? "Variantı" : "Bileti"} təhvil ver` : "Növbəti sual →"}</button>
           </div>
         </section>`;
       const body = $app.querySelector("#rec-body");
@@ -896,7 +975,7 @@
             </div>
             <textarea id="live-txt" class="live-txt" placeholder="${q.kind === "speaking" ? "Speak in English — your words will appear here live…" : "Danışdıqca cavabın canlı bura yazılacaq…"}">${esc(existingSpoken)}</textarea>
             <div class="row" style="justify-content:space-between;align-items:center;margin-top:8px;flex-wrap:wrap;gap:8px">
-              <span class="muted small" id="live-hint">${existingSpoken ? "Mətni düzəldə və ya əsl səsi Flash Lite-a göndərə bilərsən." : "Bilet təhvil veriləndə Gemini 3.5 Flash Lite qiymətləndirəcək."}</span>
+              <span class="muted small" id="live-hint">${existingSpoken ? "Mətni düzəldə və ya əsl səsi Flash Lite-a göndərə bilərsən." : `${unitW()} təhvil veriləndə Gemini 3.5 Flash Lite qiymətləndirəcək.`}</span>
               <div class="row" style="gap:12px">
                 ${lastLiveAudio && lastLiveAudio.blob ? `<button class="link small" id="use-audio-btn" type="button">Səsi göndər (dəqiq Flash Lite)</button>` : ""}
                 <button class="link small" id="voice-mode-toggle" type="button">Adi səs yazısına qayıt</button>
@@ -1020,21 +1099,26 @@
           <p class="muted">${hasAudio
             ? "Səs yazıları mətnə çevrilir və etalonla müqayisə olunur. Bu, 20–60 saniyə çəkə bilər."
             : "Hazır cavab mətnləri Gemini 3.5 Flash Lite ilə etalonla müqayisə olunur və ətraflı izah hazırlanır."}</p>
-          <ul class="checklist">${exam.qs.map((n, i) => `<li id="g${i}"><span class="st">○</span><span>Sual ${i + 1} · №${n}</span></li>`).join("")}</ul>
+          <ul class="checklist${exam.qs.length > 10 ? " many" : ""}">${exam.qs.map((n, i) => `<li id="g${i}"><span class="st">○</span><span>Sual ${i + 1} · №${n}</span></li>`).join("")}</ul>
           <div id="g-actions"></div>
         </section>`;
       const mark = (i, st) => { const el = $app.querySelector(`#g${i} .st`); if (el) el.textContent = st; };
-      await Promise.all(exam.qs.map(async (n, i) => {
+      // eyni anda ən çox 4 sorğu: 30 suallıq variant pulsuz Gemini limitini bir anda doldurmasın (biletdə 1–10 sual var, orada fərq hiss olunmur)
+      const gradeAt = async (i) => {
         if (exam.results[i]) { mark(i, "✓"); return; }
         mark(i, "…");
         try {
-          exam.results[i] = await gradeOne(qOf(n), exam.answers[i], s);
+          exam.results[i] = await gradeOne(qOf(exam.qs[i]), exam.answers[i], s);
           mark(i, "✓");
         } catch (err) {
           console.error(err);
           exam.errors[i] = err.message || String(err);
           mark(i, "✕");
         }
+      };
+      let nextI = 0;
+      await Promise.all(Array.from({ length: Math.min(4, exam.qs.length) }, async () => {
+        while (nextI < exam.qs.length) await gradeAt(nextI++);
       }));
       if (exam.results.filter(Boolean).length === exam.qs.length) {
         saveToHistory(exam);
@@ -1056,7 +1140,7 @@
           <div class="card verdict">
             <div class="grade"><div><b>${none ? "—" : one(pts(sc))}</b><span>${none ? "cavabsız" : maxOf() + " baldan"}</span></div></div>
             <div>
-              <p class="muted small" style="margin:0">${esc(S().short)} · Bilet №${rec.ticket} · ${new Date(rec.date).toLocaleString("az-AZ")}</p>
+              <p class="muted small" style="margin:0">${esc(S().short)} · ${unitW()} №${rec.ticket} · ${new Date(rec.date).toLocaleString("az-AZ")}</p>
               <h2 style="margin:4px 0 12px">${none ? "Cavab verilməyib: etalonlara bax" : `${esc(S().exam.split(" ·")[0])} balı: ${one(pts(sc))} / ${maxOf()}`}</h2>${rec.items.some((x) => x.skipped) && !none ? `<p class="muted small" style="margin:-6px 0 10px">Bal yalnız cavab verdiyin suallar üzrədir.</p>` : ""}
               ${rec.items.map((it, i) => it.skipped ? `
                 <div class="scorebar" style="margin-bottom:6px">
@@ -1110,7 +1194,7 @@
             </article>`;
           }).join("")}
           <div class="row cta">
-            <button class="btn accent" id="again">Yeni bilet çək</button>
+            <button class="btn accent" id="again">Yeni ${unitW().toLowerCase()} çək</button>
             <button class="btn ghost" id="home">Ana səhifə</button>
           </div>
         </section>`;
@@ -1161,12 +1245,12 @@
             <div class="hist">
               <span class="pill" style="color:${scoreColor(examScore(r))}">${one(pts(examScore(r)))} / ${maxOf()}</span>
               <div>
-                <b>Bilet №${r.ticket}</b> <span class="muted small">· ${new Date(r.date).toLocaleString("az-AZ")}</span>
+                <b>${unitW()} №${r.ticket}</b> <span class="muted small">· ${new Date(r.date).toLocaleString("az-AZ")}</span>
                 <div class="muted small">Suallar: ${r.items.map((i) => `№${i.n}`).join(", ")}</div>
               </div>
               <button class="btn ghost" data-i="${idx}">Bax</button>
             </div>`;
-          }).join("") : `<p class="muted">Hələ bilet çəkməmisən.</p>`}
+          }).join("") : `<p class="muted">Hələ ${unitW().toLowerCase()} çəkməmisən.</p>`}
           ${h.length ? `<div class="row" style="margin-top:20px"><button class="btn ghost" id="clear">Tarixçəni sil</button></div>` : ""}
         </section>`;
       $app.querySelectorAll("[data-i]").forEach((b) => b.onclick = () => go("result", h[Number(b.dataset.i)]));
@@ -1224,22 +1308,41 @@
     return { ticket, qs, answers: [], results: [], errors: [], finished: false, started: Date.now() };
   }
 
+  // zəif suallara üstünlük: cavablanmamış = 0 bal kimi; çəki: 11 - bal; təkrarsız
+  function weakPick(all, T) {
+    const last = lastScores();
+    const weight = (n) => 11 - (last[n] ?? 0);
+    const picked = [];
+    while (picked.length < T) {
+      const pool = all.filter((n) => !picked.includes(n));
+      let r = Math.random() * pool.reduce((a, n) => a + weight(n), 0);
+      for (const n of pool) { r -= weight(n); if (r <= 0) { picked.push(n); break; } }
+    }
+    return picked;
+  }
+
+  // variant: "hamısı" bütün bazanı qarışıq sıra ilə verir; "təsadüfi N" bazadan N sualı təkrarsız seçir.
+  // Ardıcıl iki cəhddə eyni sual dəsti düşməsin deyə son variant yadda saxlanır (baza N-dən böyükdürsə).
+  function pickVariant(sub, mode) {
+    const all = qsOf(sub).map((q) => q.n), T = Math.min(sub.ticket.length, all.length);
+    if (sub.vmode === "all" || T >= all.length) return shuffle(all).slice(0, T);
+    const key = "lastvar:" + currentProfile() + ":" + sub.id;
+    const prev = (store.get(key, []) || []).slice().sort((a, b) => a - b).join(",");
+    let pick;
+    for (let k = 0; k < 8; k++) {
+      pick = (mode === "weak" ? weakPick(all, T) : shuffle(all).slice(0, T)).sort((a, b) => a - b);
+      if (pick.join(",") !== prev) break;
+    }
+    store.set(key, pick);
+    return pick;
+  }
+
   function pickQuestions(mode) {
     const sub = S(), T = sub.ticket.length;
+    if (isVar(sub)) return pickVariant(sub, mode);
     const all = qsOf(sub).map((q) => q.n);
     if (mode === "random") return shuffle(all).slice(0, T).sort((a, b) => a - b);
-    if (mode === "weak") {
-      const last = lastScores();
-      // cavablanmamış = 0 bal kimi; çəki: 11 - bal
-      const weight = (n) => 11 - (last[n] ?? 0);
-      const picked = [];
-      while (picked.length < T) {
-        const pool = all.filter((n) => !picked.includes(n));
-        let r = Math.random() * pool.reduce((a, n) => a + weight(n), 0);
-        for (const n of pool) { r -= weight(n); if (r <= 0) { picked.push(n); break; } }
-      }
-      return picked.sort((a, b) => a - b);
-    }
+    if (mode === "weak") return weakPick(all, T).sort((a, b) => a - b);
     const used = new Set();
     return sub.ticket.map((g) => { const all = qsOf(sub).filter((q) => q.group === g); const pool = all.filter((q) => !used.has(q.n)); const pick = (pool.length ? pool : all)[rand((pool.length ? pool : all).length)].n; used.add(pick); return pick; }).sort((a, b) => a - b);
   }
@@ -1260,11 +1363,31 @@
   }
 
   function paper(active, all = false) {
+    // uzun variantda (10-dan çox sual) cavab ekranında yalnız cari sual görünür, bütün vərəq açılan siyahıdadır
+    if (!all && exam.qs.length > 10) {
+      const N = exam.qs.length, n = exam.qs[active];
+      return `
+      <div class="paper">
+        <div class="paper-head">
+          <span class="no">${unitW()} № ${exam.ticket}</span>
+          <span class="muted small">Sual ${active + 1} / ${N} · ${esc(S().short)}</span>
+        </div>
+        <div class="vprog" aria-hidden="true"><div style="width:${(active / N) * 100}%"></div></div>
+        <ol class="qlist">
+          <li class="active"><span class="qn">${active + 1}.</span><span class="qtext">${qh(qOf(n).q)}</span></li>
+        </ol>
+        <details class="vall"><summary class="small">Variantın bütün sualları (${N})</summary>
+          <ol class="qlist">${exam.qs.map((m, i) => `
+            <li class="${i === active ? "current" : ""} ${i < active ? "done" : ""}"><span class="qn">${i + 1}.</span><span class="qtext">${qh(qOf(m).q)}</span></li>`).join("")}
+          </ol>
+        </details>
+      </div>`;
+    }
     return `
       <div class="paper">
         <div class="paper-head">
-          <span class="no">Bilet № ${exam.ticket}</span>
-          <span class="muted small">${esc(S().short)} · ${esc(S().exam)}</span>
+          <span class="no">${unitW()} № ${exam.ticket}</span>
+          <span class="muted small">${esc(S().short)} · ${esc(S().exam)}${exam.qs.length > 10 ? ` · ${exam.qs.length} sual` : ""}</span>
         </div>
         <ol class="qlist">
           ${exam.qs.map((n, i) => `
